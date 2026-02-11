@@ -1,0 +1,935 @@
+export interface Vec2 {
+  x: number;
+  y: number;
+}
+export type WeaponType = 'knife' | 'sword' | 'shield' | 'spear' | 'bomb';
+export interface Projectile {
+  pos: Vec2;
+  vel: Vec2;
+  type: 'spear' | 'bomb';
+  radius: number;
+  lifetime: number;
+  maxLifetime: number;
+  exploded?: boolean;
+  explosionRadius?: number;
+  explosionTime?: number;
+}
+export interface DamageNumber {
+  pos: Vec2;
+  value: number;
+  lifetime: number;
+  vel: Vec2;
+}
+export interface Particle {
+  pos: Vec2;
+  vel: Vec2;
+  lifetime: number;
+  maxLifetime: number;
+}
+export interface SwipeTrail {
+  points: Vec2[];
+  lifetime: number;
+}
+export interface StickMan {
+  pos: Vec2;
+  vel: Vec2;
+  health: number;
+  maxHealth: number;
+  currentWeapon: WeaponType;
+  attackTimer: number;
+  attackCooldown: number;
+  attackAnimProgress: number;
+  isAttacking: boolean;
+  shieldActive: boolean;
+  shieldTimer: number;
+  targetPos: Vec2;
+  moveTimer: number;
+  limbAngles: {
+    leftArm: number;
+    rightArm: number;
+    leftLeg: number;
+    rightLeg: number;
+  };
+  walkCycle: number;
+}
+export interface GameState {
+  phase: 'menu' | 'playing' | 'gameover';
+  player: {
+    health: number;
+    maxHealth: number;
+  };
+  enemy: StickMan;
+  round: number;
+  score: number;
+  projectiles: Projectile[];
+  damageNumbers: DamageNumber[];
+  particles: Particle[];
+  swipeTrails: SwipeTrail[];
+  mousePos: Vec2;
+  lastMousePos: Vec2;
+  isMouseDown: boolean;
+  mouseSpeed: number;
+  screenShake: number;
+  hitFlash: number;
+  damageCooldown: number;
+}
+export const CANVAS_WIDTH = 800;
+export const CANVAS_HEIGHT = 600;
+export const PLAYER_MAX_HEALTH = 100;
+export const ENEMY_BASE_HEALTH = 80;
+export const ENEMY_HEALTH_SCALE = 1.3;
+export const SWIPE_DAMAGE_BASE = 8;
+export const SWIPE_HIT_RADIUS = 40;
+export const SWIPE_MIN_SPEED = 3;
+export const SWIPE_TRAIL_LIFETIME = 0.3;
+export const DAMAGE_COOLDOWN = 0.15;
+export const STICKMAN_SIZE = 50;
+export const STICKMAN_HEAD_RADIUS = 12;
+export const WEAPON_CONFIGS = {
+  knife: { damage: 8, range: 50, cooldown: 1.2, animDuration: 0.3 },
+  sword: { damage: 12, range: 90, cooldown: 2.0, animDuration: 0.5 },
+  shield: { damage: 0, range: 0, cooldown: 4.0, animDuration: 1.5 },
+  spear: { damage: 10, range: 300, cooldown: 2.5, animDuration: 0.4 },
+  bomb: { damage: 15, range: 150, cooldown: 3.5, animDuration: 0.6 },
+} as const;import { GameState, Vec2, Projectile, WeaponType } from './types';
+import {
+  CANVAS_WIDTH, CANVAS_HEIGHT, PLAYER_MAX_HEALTH, ENEMY_BASE_HEALTH,
+  ENEMY_HEALTH_SCALE, SWIPE_DAMAGE_BASE, SWIPE_HIT_RADIUS, SWIPE_MIN_SPEED,
+  SWIPE_TRAIL_LIFETIME, DAMAGE_COOLDOWN, STICKMAN_SIZE, STICKMAN_HEAD_RADIUS,
+  WEAPON_CONFIGS,
+} from './constants';
+const WEAPONS: WeaponType[] = ['knife', 'sword', 'shield', 'spear', 'bomb'];
+function dist(a: Vec2, b: Vec2): number {
+  return Math.sqrt((a.x - b.x) ** 2 + (a.y - b.y) ** 2);
+}
+function randRange(min: number, max: number): number {
+  return min + Math.random() * (max - min);
+}
+function randomTarget(): Vec2 {
+  return {
+    x: randRange(100, CANVAS_WIDTH - 100),
+    y: randRange(200, CANVAS_HEIGHT - 100),
+  };
+}
+export function createInitialState(): GameState {
+  return {
+    phase: 'menu',
+    player: { health: PLAYER_MAX_HEALTH, maxHealth: PLAYER_MAX_HEALTH },
+    enemy: createEnemy(1),
+    round: 1,
+    score: 0,
+    projectiles: [],
+    damageNumbers: [],
+    particles: [],
+    swipeTrails: [],
+    mousePos: { x: CANVAS_WIDTH / 2, y: CANVAS_HEIGHT / 2 },
+    lastMousePos: { x: CANVAS_WIDTH / 2, y: CANVAS_HEIGHT / 2 },
+    isMouseDown: false,
+    mouseSpeed: 0,
+    screenShake: 0,
+    hitFlash: 0,
+    damageCooldown: 0,
+  };
+}
+function createEnemy(round: number) {
+  const maxHealth = Math.floor(ENEMY_BASE_HEALTH * Math.pow(ENEMY_HEALTH_SCALE, round - 1));
+  return {
+    pos: { x: CANVAS_WIDTH / 2, y: CANVAS_HEIGHT / 2 },
+    vel: { x: 0, y: 0 },
+    health: maxHealth,
+    maxHealth,
+    currentWeapon: WEAPONS[Math.floor(Math.random() * WEAPONS.length)],
+    attackTimer: 2,
+    attackCooldown: Math.max(0.8, 3 - round * 0.15),
+    attackAnimProgress: 0,
+    isAttacking: false,
+    shieldActive: false,
+    shieldTimer: 0,
+    targetPos: randomTarget(),
+    moveTimer: 0,
+    limbAngles: { leftArm: 0, rightArm: 0, leftLeg: 0, rightLeg: 0 },
+    walkCycle: 0,
+  };
+}
+export function startGame(state: GameState): GameState {
+  return {
+    ...createInitialState(),
+    phase: 'playing',
+    enemy: createEnemy(1),
+    mousePos: state.mousePos,
+    lastMousePos: state.lastMousePos,
+  };
+}
+export function update(state: GameState, dt: number): GameState {
+  if (state.phase !== 'playing') return state;
+  dt = Math.min(dt, 0.05);
+  const s = { ...state };
+  s.enemy = { ...s.enemy, limbAngles: { ...s.enemy.limbAngles } };
+  s.player = { ...s.player };
+  s.projectiles = [...s.projectiles];
+  s.damageNumbers = [...s.damageNumbers];
+  s.particles = [...s.particles];
+  s.swipeTrails = [...s.swipeTrails];
+  // Mouse speed
+  s.mouseSpeed = dist(s.mousePos, s.lastMousePos) / Math.max(dt, 0.001);
+  // Decay timers
+  s.screenShake = Math.max(0, s.screenShake - dt * 8);
+  s.hitFlash = Math.max(0, s.hitFlash - dt * 5);
+  s.damageCooldown = Math.max(0, s.damageCooldown - dt);
+  // Swipe trail
+  if (s.isMouseDown && s.mouseSpeed > SWIPE_MIN_SPEED) {
+    if (s.swipeTrails.length === 0 || s.swipeTrails[s.swipeTrails.length - 1].lifetime < SWIPE_TRAIL_LIFETIME * 0.8) {
+      s.swipeTrails.push({ points: [{ ...s.lastMousePos }, { ...s.mousePos }], lifetime: SWIPE_TRAIL_LIFETIME });
+    } else {
+      const last = s.swipeTrails[s.swipeTrails.length - 1];
+      last.points.push({ ...s.mousePos });
+    }
+  }
+  // Update swipe trails
+  s.swipeTrails = s.swipeTrails
+    .map(t => ({ ...t, lifetime: t.lifetime - dt }))
+    .filter(t => t.lifetime > 0);
+  // Player swipe damage to enemy
+  if (s.isMouseDown && s.mouseSpeed > SWIPE_MIN_SPEED * 50 && s.damageCooldown <= 0) {
+    const d = dist(s.mousePos, s.enemy.pos);
+    if (d < SWIPE_HIT_RADIUS + STICKMAN_SIZE) {
+      if (s.enemy.shieldActive) {
+        // Blocked
+        s.damageNumbers.push({
+          pos: { x: s.enemy.pos.x, y: s.enemy.pos.y - 40 },
+          value: 0,
+          lifetime: 0.8,
+          vel: { x: randRange(-30, 30), y: -60 },
+        });
+        s.screenShake = 0.3;
+      } else {
+        const dmg = Math.floor(SWIPE_DAMAGE_BASE + s.mouseSpeed * 0.01);
+        s.enemy.health = Math.max(0, s.enemy.health - dmg);
+        s.score += dmg;
+        s.damageCooldown = DAMAGE_COOLDOWN;
+        s.screenShake = 0.4;
+        s.hitFlash = 1;
+        // Damage number
+        s.damageNumbers.push({
+          pos: { x: s.enemy.pos.x + randRange(-20, 20), y: s.enemy.pos.y - 30 },
+          value: dmg,
+          lifetime: 1.0,
+          vel: { x: randRange(-40, 40), y: -80 },
+        });
+        // Particles
+        for (let i = 0; i < 5; i++) {
+          s.particles.push({
+            pos: { ...s.enemy.pos },
+            vel: { x: randRange(-150, 150), y: randRange(-150, 50) },
+            lifetime: randRange(0.2, 0.5),
+            maxLifetime: 0.5,
+          });
+        }
+      }
+    }
+  }
+  // Enemy death → next round
+  if (s.enemy.health <= 0) {
+    s.round += 1;
+    s.score += 50 * s.round;
+    s.enemy = createEnemy(s.round);
+    s.projectiles = [];
+  }
+  // Enemy AI - movement
+  s.enemy.moveTimer -= dt;
+  if (s.enemy.moveTimer <= 0) {
+    s.enemy.targetPos = randomTarget();
+    s.enemy.moveTimer = randRange(1, 3);
+  }
+  const dx = s.enemy.targetPos.x - s.enemy.pos.x;
+  const dy = s.enemy.targetPos.y - s.enemy.pos.y;
+  const moveSpeed = 80 + s.round * 10;
+  const moveDist = dist(s.enemy.pos, s.enemy.targetPos);
+  if (moveDist > 5) {
+    s.enemy.vel.x = (dx / moveDist) * moveSpeed;
+    s.enemy.vel.y = (dy / moveDist) * moveSpeed;
+  } else {
+    s.enemy.vel.x = 0;
+    s.enemy.vel.y = 0;
+  }
+  // Dodge when mouse is near and moving fast
+  if (s.isMouseDown && dist(s.mousePos, s.enemy.pos) < 120) {
+    const dodgeX = s.enemy.pos.x - s.mousePos.x;
+    const dodgeY = s.enemy.pos.y - s.mousePos.y;
+    const dodgeDist = Math.sqrt(dodgeX * dodgeX + dodgeY * dodgeY) || 1;
+    s.enemy.vel.x += (dodgeX / dodgeDist) * 200;
+    s.enemy.vel.y += (dodgeY / dodgeDist) * 200;
+  }
+  s.enemy.pos.x += s.enemy.vel.x * dt;
+  s.enemy.pos.y += s.enemy.vel.y * dt;
+  s.enemy.pos.x = Math.max(60, Math.min(CANVAS_WIDTH - 60, s.enemy.pos.x));
+  s.enemy.pos.y = Math.max(150, Math.min(CANVAS_HEIGHT - 60, s.enemy.pos.y));
+  // Walk animation
+  if (Math.abs(s.enemy.vel.x) + Math.abs(s.enemy.vel.y) > 10) {
+    s.enemy.walkCycle += dt * 8;
+    s.enemy.limbAngles.leftLeg = Math.sin(s.enemy.walkCycle) * 0.4;
+    s.enemy.limbAngles.rightLeg = Math.sin(s.enemy.walkCycle + Math.PI) * 0.4;
+    s.enemy.limbAngles.leftArm = Math.sin(s.enemy.walkCycle + Math.PI) * 0.3;
+    s.enemy.limbAngles.rightArm = Math.sin(s.enemy.walkCycle) * 0.3;
+  } else {
+    s.enemy.limbAngles.leftLeg *= 0.9;
+    s.enemy.limbAngles.rightLeg *= 0.9;
+    s.enemy.limbAngles.leftArm *= 0.9;
+    s.enemy.limbAngles.rightArm *= 0.9;
+  }
+  // Enemy attack AI
+  s.enemy.attackTimer -= dt;
+  if (s.enemy.shieldActive) {
+    s.enemy.shieldTimer -= dt;
+    if (s.enemy.shieldTimer <= 0) s.enemy.shieldActive = false;
+  }
+  if (s.enemy.isAttacking) {
+    s.enemy.attackAnimProgress += dt / (WEAPON_CONFIGS[s.enemy.currentWeapon].animDuration || 0.3);
+    if (s.enemy.attackAnimProgress >= 1) {
+      s.enemy.isAttacking = false;
+      s.enemy.attackAnimProgress = 0;
+    }
+  }
+  if (s.enemy.attackTimer <= 0 && !s.enemy.isAttacking) {
+    s.enemy.currentWeapon = WEAPONS[Math.floor(Math.random() * WEAPONS.length)];
+    s.enemy.isAttacking = true;
+    s.enemy.attackAnimProgress = 0;
+    s.enemy.attackTimer = s.enemy.attackCooldown;
+    const cfg = WEAPON_CONFIGS[s.enemy.currentWeapon];
+    switch (s.enemy.currentWeapon) {
+      case 'knife':
+      case 'sword': {
+        const d = dist(s.mousePos, s.enemy.pos);
+        if (d < cfg.range) {
+          s.player.health = Math.max(0, s.player.health - cfg.damage);
+          s.screenShake = 0.5;
+          s.damageNumbers.push({
+            pos: { x: s.mousePos.x, y: s.mousePos.y - 20 },
+            value: -cfg.damage,
+            lifetime: 1.0,
+            vel: { x: randRange(-30, 30), y: -60 },
+          });
+        }
+        break;
+      }
+      case 'shield':
+        s.enemy.shieldActive = true;
+        s.enemy.shieldTimer = cfg.animDuration;
+        break;
+      case 'spear': {
+        const angle = Math.atan2(s.mousePos.y - s.enemy.pos.y, s.mousePos.x - s.enemy.pos.x);
+        const speed = 300;
+        s.projectiles.push({
+          pos: { ...s.enemy.pos },
+          vel: { x: Math.cos(angle) * speed, y: Math.sin(angle) * speed },
+          type: 'spear',
+          radius: 8,
+          lifetime: 3,
+          maxLifetime: 3,
+        });
+        break;
+      }
+      case 'bomb': {
+        s.projectiles.push({
+          pos: { ...s.mousePos },
+          vel: { x: 0, y: 0 },
+          type: 'bomb',
+          radius: 15,
+          lifetime: 1.5,
+          maxLifetime: 1.5,
+          exploded: false,
+          explosionRadius: cfg.range,
+          explosionTime: 0.8,
+        });
+        break;
+      }
+    }
+  }
+  // Update projectiles
+  s.projectiles = s.projectiles
+    .map(p => {
+      const np = { ...p, pos: { x: p.pos.x + p.vel.x * dt, y: p.pos.y + p.vel.y * dt } };
+      np.lifetime -= dt;
+      if (np.type === 'spear') {
+        if (dist(np.pos, s.mousePos) < np.radius + 15) {
+          s.player.health = Math.max(0, s.player.health - WEAPON_CONFIGS.spear.damage);
+          s.screenShake = 0.6;
+          s.damageNumbers.push({
+            pos: { ...s.mousePos },
+            value: -WEAPON_CONFIGS.spear.damage,
+            lifetime: 1,
+            vel: { x: randRange(-30, 30), y: -60 },
+          });
+          np.lifetime = 0;
+        }
+      }
+      if (np.type === 'bomb' && !np.exploded && np.lifetime <= (np.maxLifetime - (np.explosionTime || 0.8))) {
+        np.exploded = true;
+        if (dist(np.pos, s.mousePos) < (np.explosionRadius || 150)) {
+          s.player.health = Math.max(0, s.player.health - WEAPON_CONFIGS.bomb.damage);
+          s.screenShake = 1.0;
+          s.damageNumbers.push({
+            pos: { ...s.mousePos },
+            value: -WEAPON_CONFIGS.bomb.damage,
+            lifetime: 1,
+            vel: { x: randRange(-30, 30), y: -80 },
+          });
+        }
+        for (let i = 0; i < 12; i++) {
+          const a = (Math.PI * 2 * i) / 12;
+          s.particles.push({
+            pos: { ...np.pos },
+            vel: { x: Math.cos(a) * 200, y: Math.sin(a) * 200 },
+            lifetime: 0.5,
+            maxLifetime: 0.5,
+          });
+        }
+      }
+      return np;
+    })
+    .filter(p => p.lifetime > 0);
+  // Update damage numbers
+  s.damageNumbers = s.damageNumbers
+    .map(d => ({
+      ...d,
+      pos: { x: d.pos.x + d.vel.x * dt, y: d.pos.y + d.vel.y * dt },
+      lifetime: d.lifetime - dt,
+    }))
+    .filter(d => d.lifetime > 0);
+  // Update particles
+  s.particles = s.particles
+    .map(p => ({
+      ...p,
+      pos: { x: p.pos.x + p.vel.x * dt, y: p.pos.y + p.vel.y * dt },
+      vel: { x: p.vel.x * 0.95, y: p.vel.y + 200 * dt },
+      lifetime: p.lifetime - dt,
+    }))
+    .filter(p => p.lifetime > 0);
+  // Game over
+  if (s.player.health <= 0) {
+    s.phase = 'gameover';
+  }
+  s.lastMousePos = { ...s.mousePos };
+  return s;
+}import { GameState, Vec2 } from './types';
+import { CANVAS_WIDTH, CANVAS_HEIGHT, STICKMAN_HEAD_RADIUS, STICKMAN_SIZE, WEAPON_CONFIGS } from './constants';
+export function render(ctx: CanvasRenderingContext2D, state: GameState) {
+  ctx.save();
+  // Screen shake
+  if (state.screenShake > 0) {
+    const shakeX = (Math.random() - 0.5) * state.screenShake * 15;
+    const shakeY = (Math.random() - 0.5) * state.screenShake * 15;
+    ctx.translate(shakeX, shakeY);
+  }
+  // Background
+  ctx.fillStyle = '#ffffff';
+  ctx.fillRect(-10, -10, CANVAS_WIDTH + 20, CANVAS_HEIGHT + 20);
+  // Hit flash overlay
+  if (state.hitFlash > 0) {
+    ctx.fillStyle = `rgba(0, 0, 0, ${state.hitFlash * 0.1})`;
+    ctx.fillRect(0, 0, CANVAS_WIDTH, CANVAS_HEIGHT);
+  }
+  // Ground line
+  ctx.strokeStyle = '#ddd';
+  ctx.lineWidth = 1;
+  ctx.beginPath();
+  ctx.moveTo(0, CANVAS_HEIGHT - 40);
+  ctx.lineTo(CANVAS_WIDTH, CANVAS_HEIGHT - 40);
+  ctx.stroke();
+  // Swipe trails
+  ctx.strokeStyle = '#000';
+  ctx.lineCap = 'round';
+  for (const trail of state.swipeTrails) {
+    const alpha = trail.lifetime / 0.3;
+    ctx.globalAlpha = alpha;
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    for (let i = 0; i < trail.points.length; i++) {
+      if (i === 0) ctx.moveTo(trail.points[i].x, trail.points[i].y);
+      else ctx.lineTo(trail.points[i].x, trail.points[i].y);
+    }
+    ctx.stroke();
+  }
+  ctx.globalAlpha = 1;
+  // Projectiles
+  for (const p of state.projectiles) {
+    if (p.type === 'spear') {
+      const angle = Math.atan2(p.vel.y, p.vel.x);
+      ctx.save();
+      ctx.translate(p.pos.x, p.pos.y);
+      ctx.rotate(angle);
+      ctx.strokeStyle = '#000';
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.moveTo(-20, 0);
+      ctx.lineTo(15, 0);
+      ctx.stroke();
+      // Spear tip
+      ctx.beginPath();
+      ctx.moveTo(15, 0);
+      ctx.lineTo(10, -5);
+      ctx.lineTo(10, 5);
+      ctx.closePath();
+      ctx.fillStyle = '#000';
+      ctx.fill();
+      ctx.restore();
+    } else if (p.type === 'bomb') {
+      if (!p.exploded) {
+        // Bomb pulsing
+        const pulse = 1 + Math.sin(p.lifetime * 15) * 0.2;
+        ctx.beginPath();
+        ctx.arc(p.pos.x, p.pos.y, p.radius * pulse, 0, Math.PI * 2);
+        ctx.fillStyle = '#000';
+        ctx.fill();
+        // Warning circle
+        const warningAlpha = Math.sin(p.lifetime * 10) * 0.3 + 0.3;
+        ctx.beginPath();
+        ctx.arc(p.pos.x, p.pos.y, p.explosionRadius || 150, 0, Math.PI * 2);
+        ctx.strokeStyle = `rgba(0,0,0,${warningAlpha})`;
+        ctx.lineWidth = 1;
+        ctx.setLineDash([5, 5]);
+        ctx.stroke();
+        ctx.setLineDash([]);
+      } else {
+        // Explosion ring
+        const progress = 1 - p.lifetime / (p.maxLifetime * 0.4);
+        const radius = (p.explosionRadius || 150) * Math.min(progress * 2, 1);
+        ctx.beginPath();
+        ctx.arc(p.pos.x, p.pos.y, radius, 0, Math.PI * 2);
+        ctx.strokeStyle = `rgba(0,0,0,${1 - progress})`;
+        ctx.lineWidth = 3;
+        ctx.stroke();
+      }
+    }
+  }
+  // Enemy stick figure
+  drawStickMan(ctx, state);
+  // Particles
+  for (const p of state.particles) {
+    const alpha = p.lifetime / p.maxLifetime;
+    ctx.fillStyle = `rgba(0,0,0,${alpha})`;
+    ctx.fillRect(p.pos.x - 2, p.pos.y - 2, 4, 4);
+  }
+  // Damage numbers
+  for (const d of state.damageNumbers) {
+    const alpha = Math.min(1, d.lifetime * 2);
+    ctx.globalAlpha = alpha;
+    ctx.font = 'bold 18px monospace';
+    ctx.textAlign = 'center';
+    if (d.value === 0) {
+      ctx.fillStyle = '#888';
+      ctx.fillText('BLOCK!', d.pos.x, d.pos.y);
+    } else if (d.value < 0) {
+      ctx.fillStyle = '#000';
+      ctx.fillText(`${d.value}`, d.pos.x, d.pos.y);
+    } else {
+      ctx.fillStyle = '#000';
+      ctx.fillText(`${d.value}`, d.pos.x, d.pos.y);
+    }
+  }
+  ctx.globalAlpha = 1;
+  // Mouse cursor crosshair
+  if (state.phase === 'playing') {
+    const mx = state.mousePos.x;
+    const my = state.mousePos.y;
+    ctx.strokeStyle = '#000';
+    ctx.lineWidth = 2;
+    const size = state.isMouseDown ? 12 : 8;
+    ctx.beginPath();
+    ctx.moveTo(mx - size, my);
+    ctx.lineTo(mx + size, my);
+    ctx.moveTo(mx, my - size);
+    ctx.lineTo(mx, my + size);
+    ctx.stroke();
+    if (state.isMouseDown) {
+      ctx.beginPath();
+      ctx.arc(mx, my, size + 4, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+  }
+  // HUD
+  drawHUD(ctx, state);
+  ctx.restore();
+}
+function drawStickMan(ctx: CanvasRenderingContext2D, state: GameState) {
+  const e = state.enemy;
+  const cx = e.pos.x;
+  const cy = e.pos.y;
+  const s = STICKMAN_SIZE;
+  const hr = STICKMAN_HEAD_RADIUS;
+  ctx.save();
+  ctx.translate(cx, cy);
+  ctx.strokeStyle = '#000';
+  ctx.fillStyle = '#000';
+  ctx.lineWidth = 3;
+  ctx.lineCap = 'round';
+  // Head
+  ctx.beginPath();
+  ctx.arc(0, -s * 0.7, hr, 0, Math.PI * 2);
+  ctx.stroke();
+  // Body
+  ctx.beginPath();
+  ctx.moveTo(0, -s * 0.7 + hr);
+  ctx.lineTo(0, s * 0.1);
+  ctx.stroke();
+  // Arms
+  const armLen = s * 0.45;
+  // Left arm
+  ctx.save();
+  ctx.translate(0, -s * 0.45);
+  ctx.rotate(e.limbAngles.leftArm - 0.5);
+  ctx.beginPath();
+  ctx.moveTo(0, 0);
+  ctx.lineTo(-armLen, armLen * 0.3);
+  ctx.stroke();
+  ctx.restore();
+  // Right arm (weapon arm)
+  ctx.save();
+  ctx.translate(0, -s * 0.45);
+  const rightArmAngle = e.limbAngles.rightArm + 0.5;
+  if (e.isAttacking) {
+    const progress = e.attackAnimProgress;
+    drawWeaponArm(ctx, e, armLen, progress);
+  } else {
+    ctx.rotate(rightArmAngle);
+    ctx.beginPath();
+    ctx.moveTo(0, 0);
+    ctx.lineTo(armLen, armLen * 0.3);
+    ctx.stroke();
+  }
+  ctx.restore();
+  // Legs
+  const legLen = s * 0.5;
+  // Left leg
+  ctx.save();
+  ctx.translate(0, s * 0.1);
+  ctx.rotate(e.limbAngles.leftLeg);
+  ctx.beginPath();
+  ctx.moveTo(0, 0);
+  ctx.lineTo(-legLen * 0.3, legLen);
+  ctx.stroke();
+  ctx.restore();
+  // Right leg
+  ctx.save();
+  ctx.translate(0, s * 0.1);
+  ctx.rotate(e.limbAngles.rightLeg);
+  ctx.beginPath();
+  ctx.moveTo(0, 0);
+  ctx.lineTo(legLen * 0.3, legLen);
+  ctx.stroke();
+  ctx.restore();
+  // Shield
+  if (e.shieldActive) {
+    ctx.beginPath();
+    ctx.arc(0, -s * 0.2, s * 0.7, 0, Math.PI * 2);
+    ctx.strokeStyle = 'rgba(0,0,0,0.4)';
+    ctx.lineWidth = 4;
+    ctx.setLineDash([8, 4]);
+    ctx.stroke();
+    ctx.setLineDash([]);
+  }
+  // Enemy health bar
+  const barW = 60;
+  const barH = 6;
+  ctx.fillStyle = '#ddd';
+  ctx.fillRect(-barW / 2, s * 0.8, barW, barH);
+  const healthPct = e.health / e.maxHealth;
+  ctx.fillStyle = '#000';
+  ctx.fillRect(-barW / 2, s * 0.8, barW * healthPct, barH);
+  ctx.strokeStyle = '#000';
+  ctx.lineWidth = 1;
+  ctx.strokeRect(-barW / 2, s * 0.8, barW, barH);
+  ctx.restore();
+}
+function drawWeaponArm(ctx: CanvasRenderingContext2D, e: GameState['enemy'], armLen: number, progress: number) {
+  const swing = Math.sin(progress * Math.PI);
+  switch (e.currentWeapon) {
+    case 'knife': {
+      ctx.rotate(0.5 + swing * 1.5);
+      ctx.beginPath();
+      ctx.moveTo(0, 0);
+      ctx.lineTo(armLen, 0);
+      ctx.stroke();
+      // Knife blade
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.moveTo(armLen, 0);
+      ctx.lineTo(armLen + 18, -3);
+      ctx.lineTo(armLen + 18, 3);
+      ctx.closePath();
+      ctx.fill();
+      break;
+    }
+    case 'sword': {
+      ctx.rotate(-0.3 + swing * 2.5);
+      ctx.beginPath();
+      ctx.moveTo(0, 0);
+      ctx.lineTo(armLen, 0);
+      ctx.stroke();
+      // Sword blade
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.moveTo(armLen, 0);
+      ctx.lineTo(armLen + 35, 0);
+      ctx.stroke();
+      // Guard
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.moveTo(armLen - 2, -6);
+      ctx.lineTo(armLen - 2, 6);
+      ctx.stroke();
+      break;
+    }
+    case 'spear': {
+      ctx.rotate(swing * 0.5);
+      ctx.beginPath();
+      ctx.moveTo(0, 0);
+      ctx.lineTo(armLen + 20, 0);
+      ctx.stroke();
+      break;
+    }
+    case 'bomb': {
+      ctx.rotate(0.3 - swing * 1.0);
+      ctx.beginPath();
+      ctx.moveTo(0, 0);
+      ctx.lineTo(armLen * 0.7, 0);
+      ctx.stroke();
+      // Bomb in hand
+      ctx.beginPath();
+      ctx.arc(armLen * 0.7, 0, 6, 0, Math.PI * 2);
+      ctx.fill();
+      break;
+    }
+    default: {
+      ctx.rotate(0.5);
+      ctx.beginPath();
+      ctx.moveTo(0, 0);
+      ctx.lineTo(armLen, armLen * 0.3);
+      ctx.stroke();
+    }
+  }
+}
+function drawHUD(ctx: CanvasRenderingContext2D, state: GameState) {
+  // Player health bar
+  const barX = 20;
+  const barY = 20;
+  const barW = 200;
+  const barH = 14;
+  ctx.fillStyle = '#eee';
+  ctx.fillRect(barX, barY, barW, barH);
+  const pct = state.player.health / state.player.maxHealth;
+  ctx.fillStyle = '#000';
+  ctx.fillRect(barX, barY, barW * pct, barH);
+  ctx.strokeStyle = '#000';
+  ctx.lineWidth = 2;
+  ctx.strokeRect(barX, barY, barW, barH);
+  ctx.font = 'bold 11px monospace';
+  ctx.fillStyle = pct > 0.5 ? '#fff' : '#000';
+  ctx.textAlign = 'left';
+  ctx.fillText(`HP ${state.player.health}/${state.player.maxHealth}`, barX + 6, barY + 11);
+  // Round & Score
+  ctx.fillStyle = '#000';
+  ctx.font = 'bold 14px monospace';
+  ctx.textAlign = 'right';
+  ctx.fillText(`Rodada ${state.round}`, CANVAS_WIDTH - 20, 25);
+  ctx.font = '12px monospace';
+  ctx.fillText(`Pontos: ${state.score}`, CANVAS_WIDTH - 20, 42);
+  // Current weapon indicator
+  const weaponNames: Record<string, string> = {
+    knife: '🔪 Faca',
+    sword: '🗡️ Espada',
+    shield: '🛡️ Escudo',
+    spear: '🏹 Lança',
+    bomb: '💣 Bomba',
+  };
+  ctx.textAlign = 'right';
+  ctx.font = '11px monospace';
+  ctx.fillText(weaponNames[state.enemy.currentWeapon] || '', CANVAS_WIDTH - 20, 58);
+}
+export function renderMenu(ctx: CanvasRenderingContext2D) {
+  ctx.fillStyle = '#fff';
+  ctx.fillRect(0, 0, CANVAS_WIDTH, CANVAS_HEIGHT);
+  ctx.fillStyle = '#000';
+  ctx.textAlign = 'center';
+  // Title
+  ctx.font = 'bold 48px monospace';
+  ctx.fillText('STICK FIGHTER', CANVAS_WIDTH / 2, CANVAS_HEIGHT / 2 - 80);
+  // Subtitle
+  ctx.font = '16px monospace';
+  ctx.fillText('Mouse vs Boneco de Palito', CANVAS_WIDTH / 2, CANVAS_HEIGHT / 2 - 45);
+  // Mini stick figure
+  const sx = CANVAS_WIDTH / 2;
+  const sy = CANVAS_HEIGHT / 2 + 20;
+  ctx.strokeStyle = '#000';
+  ctx.lineWidth = 3;
+  ctx.lineCap = 'round';
+  ctx.beginPath(); ctx.arc(sx, sy - 25, 10, 0, Math.PI * 2); ctx.stroke();
+  ctx.beginPath(); ctx.moveTo(sx, sy - 15); ctx.lineTo(sx, sy + 10); ctx.stroke();
+  ctx.beginPath(); ctx.moveTo(sx, sy - 8); ctx.lineTo(sx - 15, sy + 2); ctx.stroke();
+  ctx.beginPath(); ctx.moveTo(sx, sy - 8); ctx.lineTo(sx + 15, sy + 2); ctx.stroke();
+  ctx.beginPath(); ctx.moveTo(sx, sy + 10); ctx.lineTo(sx - 12, sy + 30); ctx.stroke();
+  ctx.beginPath(); ctx.moveTo(sx, sy + 10); ctx.lineTo(sx + 12, sy + 30); ctx.stroke();
+  // Button
+  const btnW = 160;
+  const btnH = 48;
+  const btnX = CANVAS_WIDTH / 2 - btnW / 2;
+  const btnY = CANVAS_HEIGHT / 2 + 70;
+  ctx.fillStyle = '#000';
+  ctx.fillRect(btnX, btnY, btnW, btnH);
+  ctx.fillStyle = '#fff';
+  ctx.font = 'bold 22px monospace';
+  ctx.fillText('LUTAR!', CANVAS_WIDTH / 2, btnY + 32);
+}
+export function renderGameOver(ctx: CanvasRenderingContext2D, state: GameState) {
+  ctx.fillStyle = 'rgba(255,255,255,0.9)';
+  ctx.fillRect(0, 0, CANVAS_WIDTH, CANVAS_HEIGHT);
+  ctx.fillStyle = '#000';
+  ctx.textAlign = 'center';
+  ctx.font = 'bold 42px monospace';
+  ctx.fillText('GAME OVER', CANVAS_WIDTH / 2, CANVAS_HEIGHT / 2 - 70);
+  ctx.font = '20px monospace';
+  ctx.fillText(`Rodada: ${state.round}`, CANVAS_WIDTH / 2, CANVAS_HEIGHT / 2 - 20);
+  ctx.fillText(`Pontuação: ${state.score}`, CANVAS_WIDTH / 2, CANVAS_HEIGHT / 2 + 15);
+  // Retry button
+  const btnW = 200;
+  const btnH = 48;
+  const btnX = CANVAS_WIDTH / 2 - btnW / 2;
+  const btnY = CANVAS_HEIGHT / 2 + 50;
+  ctx.fillStyle = '#000';
+  ctx.fillRect(btnX, btnY, btnW, btnH);
+  ctx.fillStyle = '#fff';
+  ctx.font = 'bold 20px monospace';
+  ctx.fillText('TENTAR DE NOVO', CANVAS_WIDTH / 2, btnY + 32);
+}
+export function getMenuButtonRect() {
+  const btnW = 160;
+  const btnH = 48;
+  return {
+    x: CANVAS_WIDTH / 2 - btnW / 2,
+    y: CANVAS_HEIGHT / 2 + 70,
+    w: btnW,
+    h: btnH,
+  };
+}
+export function getRetryButtonRect() {
+  const btnW = 200;
+  const btnH = 48;
+  return {
+    x: CANVAS_WIDTH / 2 - btnW / 2,
+    y: CANVAS_HEIGHT / 2 + 50,
+    w: btnW,
+    h: btnH,
+  };
+}
+import React, { useRef, useEffect, useCallback } from 'react';
+import { GameState } from '../game/types';
+import { createInitialState, startGame, update } from '../game/engine';
+import { render, renderMenu, renderGameOver, getMenuButtonRect, getRetryButtonRect } from '../game/renderer';
+import { CANVAS_WIDTH, CANVAS_HEIGHT } from '../game/constants';
+const StickFighterGame: React.FC = () => {
+  const canvasRef = useRef<HTMLCanvasElement>(null);
+  const stateRef = useRef<GameState>(createInitialState());
+  const rafRef = useRef<number>(0);
+  const lastTimeRef = useRef<number>(0);
+  const getMousePos = useCallback((e: MouseEvent | React.MouseEvent): { x: number; y: number } => {
+    const canvas = canvasRef.current;
+    if (!canvas) return { x: 0, y: 0 };
+    const rect = canvas.getBoundingClientRect();
+    const scaleX = CANVAS_WIDTH / rect.width;
+    const scaleY = CANVAS_HEIGHT / rect.height;
+    return {
+      x: (e.clientX - rect.left) * scaleX,
+      y: (e.clientY - rect.top) * scaleY,
+    };
+  }, []);
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+    const handleMouseMove = (e: MouseEvent) => {
+      const pos = getMousePos(e);
+      stateRef.current = {
+        ...stateRef.current,
+        mousePos: pos,
+      };
+    };
+    const handleMouseDown = (e: MouseEvent) => {
+      const pos = getMousePos(e);
+      const state = stateRef.current;
+      if (state.phase === 'menu') {
+        const btn = getMenuButtonRect();
+        if (pos.x >= btn.x && pos.x <= btn.x + btn.w && pos.y >= btn.y && pos.y <= btn.y + btn.h) {
+          stateRef.current = startGame(state);
+          return;
+        }
+      }
+      if (state.phase === 'gameover') {
+        const btn = getRetryButtonRect();
+        if (pos.x >= btn.x && pos.x <= btn.x + btn.w && pos.y >= btn.y && pos.y <= btn.y + btn.h) {
+          stateRef.current = startGame(state);
+          return;
+        }
+      }
+      stateRef.current = { ...stateRef.current, isMouseDown: true, mousePos: pos };
+    };
+    const handleMouseUp = () => {
+      stateRef.current = { ...stateRef.current, isMouseDown: false };
+    };
+    canvas.addEventListener('mousemove', handleMouseMove);
+    canvas.addEventListener('mousedown', handleMouseDown);
+    canvas.addEventListener('mouseup', handleMouseUp);
+    canvas.addEventListener('mouseleave', handleMouseUp);
+    const gameLoop = (time: number) => {
+      const dt = lastTimeRef.current ? (time - lastTimeRef.current) / 1000 : 0.016;
+      lastTimeRef.current = time;
+      const state = stateRef.current;
+      if (state.phase === 'playing') {
+        stateRef.current = update(state, dt);
+      }
+      // Render
+      const currentState = stateRef.current;
+      if (currentState.phase === 'menu') {
+        renderMenu(ctx);
+      } else if (currentState.phase === 'gameover') {
+        renderGameOver(ctx, currentState);
+      } else {
+        render(ctx, currentState);
+      }
+      rafRef.current = requestAnimationFrame(gameLoop);
+    };
+    rafRef.current = requestAnimationFrame(gameLoop);
+    return () => {
+      cancelAnimationFrame(rafRef.current);
+      canvas.removeEventListener('mousemove', handleMouseMove);
+      canvas.removeEventListener('mousedown', handleMouseDown);
+      canvas.removeEventListener('mouseup', handleMouseUp);
+      canvas.removeEventListener('mouseleave', handleMouseUp);
+    };
+  }, [getMousePos]);
+  return (
+    <div
+      style={{
+        display: 'flex',
+        justifyContent: 'center',
+        alignItems: 'center',
+        minHeight: '100vh',
+        background: '#f5f5f5',
+        cursor: 'none',
+      }}
+    >
+      <canvas
+        ref={canvasRef}
+        width={CANVAS_WIDTH}
+        height={CANVAS_HEIGHT}
+        style={{
+          border: '2px solid #000',
+          background: '#fff',
+          maxWidth: '100%',
+          maxHeight: '100vh',
+        }}
+      />
+    </div>
+  );
+};
+export default StickFighterGame;
